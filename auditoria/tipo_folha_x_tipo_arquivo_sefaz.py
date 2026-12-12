@@ -39,6 +39,57 @@ def _gerar_link_siape(df):
     return df_temp
 
 
+def _regras_mes_13(mes):
+    mes_int = int(mes)
+    if mes_int == 13:
+        mes_filtro = 12
+        condicao_f1 = (
+            " AND ("
+            " t.ID_TIPO_FOLHA = 1000003"
+            " OR UPPER(t.DESCRICAO_TIPO) LIKE '%GRAT%NATAL%'"
+            " OR UPPER(t.DESCRICAO_TIPO) LIKE '%13%'"
+            " OR UPPER(t.DESCRICAO_TIPO) LIKE '%DECIMO%'"
+            " )"
+        )
+        condicao_ef = (
+            " AND ("
+            " ef.ID_TIPO_FOLHA = 1000003"
+            " OR UPPER(t.DESCRICAO_TIPO) LIKE '%GRAT%NATAL%'"
+            " OR UPPER(t.DESCRICAO_TIPO) LIKE '%13%'"
+            " OR UPPER(t.DESCRICAO_TIPO) LIKE '%DECIMO%'"
+            " )"
+        )
+        condicao_dup = (
+            " AND ("
+            " t_dup.ID_TIPO_FOLHA = 1000003"
+            " OR UPPER(t_dup.DESCRICAO_TIPO) LIKE '%GRAT%NATAL%'"
+            " OR UPPER(t_dup.DESCRICAO_TIPO) LIKE '%13%'"
+            " OR UPPER(t_dup.DESCRICAO_TIPO) LIKE '%DECIMO%'"
+            " )"
+        )
+    else:
+        mes_filtro = mes_int
+        condicao_f1 = (
+            " AND COALESCE(t.ID_TIPO_FOLHA, -1) <> 1000003"
+            " AND UPPER(t.DESCRICAO_TIPO) NOT LIKE '%GRAT%NATAL%'"
+            " AND UPPER(t.DESCRICAO_TIPO) NOT LIKE '%13%'"
+            " AND UPPER(t.DESCRICAO_TIPO) NOT LIKE '%DECIMO%'"
+        )
+        condicao_ef = (
+            " AND COALESCE(ef.ID_TIPO_FOLHA, -1) <> 1000003"
+            " AND UPPER(t.DESCRICAO_TIPO) NOT LIKE '%GRAT%NATAL%'"
+            " AND UPPER(t.DESCRICAO_TIPO) NOT LIKE '%13%'"
+            " AND UPPER(t.DESCRICAO_TIPO) NOT LIKE '%DECIMO%'"
+        )
+        condicao_dup = (
+            " AND COALESCE(t_dup.ID_TIPO_FOLHA, -1) <> 1000003"
+            " AND UPPER(t_dup.DESCRICAO_TIPO) NOT LIKE '%GRAT%NATAL%'"
+            " AND UPPER(t_dup.DESCRICAO_TIPO) NOT LIKE '%13%'"
+            " AND UPPER(t_dup.DESCRICAO_TIPO) NOT LIKE '%DECIMO%'"
+        )
+    return mes_filtro, condicao_f1, condicao_ef, condicao_dup
+
+
 def executar_auditoria(conn, ano, mes, apenas_inconsistentes=False):
     cursor = conn.cursor()
     cursor.execute("SELECT owner FROM all_tables WHERE table_name = 'FOLHA' AND owner LIKE 'SW_%'")
@@ -48,6 +99,8 @@ def executar_auditoria(conn, ano, mes, apenas_inconsistentes=False):
     schemas_estag = {row[0] for row in cursor.fetchall()}
     cursor.close()
 
+    mes_filtro, condicao_13_f1, condicao_13_ef, condicao_13_dup = _regras_mes_13(mes)
+
     query_parts = []
     for schema in schemas_geral:
         orgao_nome = schema.replace('SW_', '')
@@ -55,7 +108,7 @@ def executar_auditoria(conn, ano, mes, apenas_inconsistentes=False):
         # --- 1. QUERY DA FOLHA TRADICIONAL ---
         where_clause_f1 = f"""
             f1.ANO = {ano}
-            AND f1.MES = {int(mes)}
+            AND f1.MES = {mes_filtro}{condicao_13_f1}
         """
 
         if apenas_inconsistentes:
@@ -83,8 +136,8 @@ def executar_auditoria(conn, ano, mes, apenas_inconsistentes=False):
                             AND u2.COD_UNID_ORCAMENTARIA = u.COD_UNID_ORCAMENTARIA
                             AND f2.TIPO_ARQUIVO =
                                 CASE
-                                    WHEN f1.TIPO_ARQUIVO < '020' THEN 
-                                        CASE 
+                                    WHEN f1.TIPO_ARQUIVO < '020' THEN
+                                        CASE
                                             WHEN UPPER(t.DESCRICAO_TIPO) LIKE '%SUPLEMENTAR%' THEN '002'
                                             ELSE '001'
                                         END
@@ -97,10 +150,11 @@ def executar_auditoria(conn, ano, mes, apenas_inconsistentes=False):
                           AND (
                               SELECT COUNT(*)
                               FROM {schema}.FOLHA f_dup
+                              JOIN SW_PUBLICO.FOLHA_TAB_TIPO t_dup ON f_dup.ID_TIPO_FOLHA = t_dup.ID_TIPO_FOLHA
                               JOIN {schema}.FOLHA_CODIGO_SEFAZ fs_dup ON fs_dup.ID_CODIGO_SEFAZ = f_dup.ID_CODIGO_SEFAZ
                               JOIN {schema}.FOLHA_UNID_ORCAMENTARIA u_dup ON u_dup.ID_UNID_ORCAMENTARIA = f_dup.ID_UNID_ORCAMENTARIA
                               WHERE f_dup.ANO = f1.ANO
-                                AND f_dup.MES = f1.MES
+                                AND f_dup.MES = f1.MES{condicao_13_dup}
                                 AND f_dup.TIPO_FOLHA_SEFAZ = f1.TIPO_FOLHA_SEFAZ
                                 AND f_dup.TIPO_ARQUIVO = f1.TIPO_ARQUIVO
                                 AND fs_dup.CODIGO_SEFAZ = fs.CODIGO_SEFAZ
@@ -120,7 +174,7 @@ def executar_auditoria(conn, ano, mes, apenas_inconsistentes=False):
         """ if apenas_inconsistentes else ""
 
         if apenas_inconsistentes:
-            select_pagamentos = "0 as QTDE_PAGAMENTOS"
+            select_pagamentos = "CAST(NULL AS NUMBER) as QTDE_PAGAMENTOS"
             join_detalhes = ""
         else:
             select_pagamentos = "NVL(det.qtd, 0) as QTDE_PAGAMENTOS"
@@ -162,7 +216,7 @@ def executar_auditoria(conn, ano, mes, apenas_inconsistentes=False):
         if schema in schemas_estag:
             where_clause_ef = f"""
                 ef.ANO = {ano}
-                AND ef.MES = {int(mes)}
+                AND ef.MES = {mes_filtro}{condicao_13_ef}
             """
 
             if apenas_inconsistentes:
@@ -211,7 +265,7 @@ def executar_auditoria(conn, ano, mes, apenas_inconsistentes=False):
             """ if apenas_inconsistentes else ""
 
             if apenas_inconsistentes:
-                select_pagamentos_estag = "0 as QTDE_PAGAMENTOS"
+                select_pagamentos_estag = "CAST(NULL AS NUMBER) as QTDE_PAGAMENTOS"
                 join_detalhes_estag = ""
             else:
                 select_pagamentos_estag = "NVL(det_e.qtd, 0) as QTDE_PAGAMENTOS"
@@ -256,6 +310,9 @@ def executar_auditoria(conn, ano, mes, apenas_inconsistentes=False):
     if "QTDE_PAGAMENTOS" in df.columns:
         df = df.rename(columns={"QTDE_PAGAMENTOS": "QTDE PAGAMENTOS"})
 
+    if apenas_inconsistentes and "QTDE PAGAMENTOS" in df.columns:
+        df = df.drop(columns=["QTDE PAGAMENTOS"])
+
     return _gerar_link_siape(df)
 
 
@@ -265,12 +322,14 @@ def executar_auditoria_com_a_Quantidade(conn, ano, mes, apenas_inconsistentes=Fa
     schemas = [row[0] for row in cursor.fetchall()]
     cursor.close()
 
+    mes_filtro, condicao_13_f1, _, condicao_13_dup = _regras_mes_13(mes)
+
     query_parts = []
     for schema in schemas:
         orgao_nome = schema.replace('SW_', '')
-        
-        where_clause = f"f1.ANO = {ano} AND f1.MES = {int(mes)}"
-        
+
+        where_clause = f"f1.ANO = {ano} AND f1.MES = {mes_filtro}{condicao_13_f1}"
+
         if apenas_inconsistentes:
             where_clause += f"""
                 AND (
@@ -280,7 +339,7 @@ def executar_auditoria_com_a_Quantidade(conn, ano, mes, apenas_inconsistentes=Fa
                               OR
                               (UPPER(t.DESCRICAO_TIPO) NOT LIKE '%SUPLEMENTAR%' AND f1.TIPO_ARQUIVO > '001' AND f1.TIPO_ARQUIVO < '020')
                           )
-                          OR 
+                          OR
                           (f1.TIPO_ARQUIVO > '020')
                      )
                      AND NOT EXISTS (
@@ -293,10 +352,10 @@ def executar_auditoria_com_a_Quantidade(conn, ano, mes, apenas_inconsistentes=Fa
                            AND f2.TIPO_FOLHA_SEFAZ = f1.TIPO_FOLHA_SEFAZ
                            AND fs2.CODIGO_SEFAZ = fs.CODIGO_SEFAZ
                            AND u2.COD_UNID_ORCAMENTARIA = u.COD_UNID_ORCAMENTARIA
-                           AND f2.TIPO_ARQUIVO = 
-                               CASE 
-                                   WHEN f1.TIPO_ARQUIVO < '020' THEN 
-                                       CASE 
+                           AND f2.TIPO_ARQUIVO =
+                               CASE
+                                   WHEN f1.TIPO_ARQUIVO < '020' THEN
+                                       CASE
                                            WHEN UPPER(t.DESCRICAO_TIPO) LIKE '%SUPLEMENTAR%' THEN '002'
                                            ELSE '001'
                                        END
@@ -309,10 +368,11 @@ def executar_auditoria_com_a_Quantidade(conn, ano, mes, apenas_inconsistentes=Fa
                           AND (
                               SELECT COUNT(*)
                               FROM {schema}.FOLHA f_dup
+                              JOIN SW_PUBLICO.FOLHA_TAB_TIPO t_dup ON f_dup.ID_TIPO_FOLHA = t_dup.ID_TIPO_FOLHA
                               JOIN {schema}.FOLHA_CODIGO_SEFAZ fs_dup ON fs_dup.ID_CODIGO_SEFAZ = f_dup.ID_CODIGO_SEFAZ
                               JOIN {schema}.FOLHA_UNID_ORCAMENTARIA u_dup ON u_dup.ID_UNID_ORCAMENTARIA = f_dup.ID_UNID_ORCAMENTARIA
                               WHERE f_dup.ANO = f1.ANO
-                                AND f_dup.MES = f1.MES
+                                AND f_dup.MES = f1.MES{condicao_13_dup}
                                 AND f_dup.TIPO_FOLHA_SEFAZ = f1.TIPO_FOLHA_SEFAZ
                                 AND f_dup.TIPO_ARQUIVO = f1.TIPO_ARQUIVO
                                 AND fs_dup.CODIGO_SEFAZ = fs.CODIGO_SEFAZ
@@ -322,6 +382,12 @@ def executar_auditoria_com_a_Quantidade(conn, ano, mes, apenas_inconsistentes=Fa
                 )
             """
 
+        select_registros = (
+            "CAST(NULL AS NUMBER) as QTDE_REGISTROS"
+            if apenas_inconsistentes
+            else f"(SELECT COUNT(*) FROM {schema}.FOLHA_FUNC ff WHERE ff.ID_FOLHA = f1.ID_FOLHA AND ff.IND_REMUNERACAO = 'S') as QTDE_REGISTROS"
+        )
+
         query_parts.append(f"""
             SELECT
                 f1.ID_FOLHA,
@@ -330,7 +396,7 @@ def executar_auditoria_com_a_Quantidade(conn, ano, mes, apenas_inconsistentes=Fa
                 f1.TIPO_FOLHA_SEFAZ,
                 u.COD_UNID_ORCAMENTARIA as CODIGO_RELATORIO,
                 t.DESCRICAO_TIPO,
-                CASE 
+                CASE
                     WHEN f1.TIPO_ARQUIVO IN ('001', '020') THEN 'registro duplicado'
                     WHEN UPPER(t.DESCRICAO_TIPO) LIKE '%SUPLEMENTAR%' AND f1.TIPO_ARQUIVO > '002' AND f1.TIPO_ARQUIVO < '020' THEN 'Fora da Sequencia (002)'
                     WHEN UPPER(t.DESCRICAO_TIPO) NOT LIKE '%SUPLEMENTAR%' AND f1.TIPO_ARQUIVO > '001' AND f1.TIPO_ARQUIVO < '020' THEN 'Fora da Sequencia (001)'
@@ -342,7 +408,7 @@ def executar_auditoria_com_a_Quantidade(conn, ano, mes, apenas_inconsistentes=Fa
                 f1.DATA_FECHAMENTO,
                 f1.DATA_CADASTRO,
                 'NORMAL' as TIPO_REGISTRO,
-                (SELECT COUNT(*) FROM {schema}.FOLHA_FUNC ff WHERE ff.ID_FOLHA = f1.ID_FOLHA AND ff.IND_REMUNERACAO = 'S') as QTDE_REGISTROS
+                {select_registros}
             FROM {schema}.FOLHA f1
             JOIN SW_PUBLICO.FOLHA_TAB_TIPO t ON f1.ID_TIPO_FOLHA = t.ID_TIPO_FOLHA
             JOIN {schema}.FOLHA_CODIGO_SEFAZ fs ON fs.ID_CODIGO_SEFAZ = f1.ID_CODIGO_SEFAZ
@@ -355,6 +421,10 @@ def executar_auditoria_com_a_Quantidade(conn, ano, mes, apenas_inconsistentes=Fa
 
     query_final = " UNION ALL ".join(query_parts) + " ORDER BY CODIGO_SEFAZ, TIPO_ARQUIVO, TIPO_FOLHA_SEFAZ, CODIGO_RELATORIO, ORGAO"
     df = pd.read_sql(query_final, conn)
+
+    if apenas_inconsistentes and "QTDE_REGISTROS" in df.columns:
+        df = df.drop(columns=["QTDE_REGISTROS"])
+
     return _gerar_link_siape(df)
 
 
@@ -363,6 +433,8 @@ def executar_auditoria_x1(conn, ano, mes):
     cursor.execute("SELECT owner FROM all_tables WHERE table_name = 'FOLHA' AND owner LIKE 'SW_%'")
     schemas = [row[0] for row in cursor.fetchall()]
     cursor.close()
+
+    mes_filtro, condicao_13_f1, _, _ = _regras_mes_13(mes)
 
     query_parts = []
     for schema in schemas:
@@ -385,7 +457,7 @@ def executar_auditoria_x1(conn, ano, mes):
             JOIN SW_PUBLICO.FOLHA_TAB_TIPO t ON f1.ID_TIPO_FOLHA = t.ID_TIPO_FOLHA
             JOIN {schema}.FOLHA_CODIGO_SEFAZ fs ON fs.ID_CODIGO_SEFAZ = f1.ID_CODIGO_SEFAZ
             WHERE f1.ANO = {ano}
-              AND f1.MES = {int(mes)}
+              AND f1.MES = {mes_filtro}{condicao_13_f1}
         """)
 
     if not query_parts:
@@ -402,6 +474,8 @@ def executar_auditoria_original(conn, ano, mes):
     schemas = [row[0] for row in cursor.fetchall()]
     cursor.close()
 
+    mes_filtro, condicao_13_f1, _, _ = _regras_mes_13(mes)
+
     query_parts = []
     for schema in schemas:
         orgao_nome = schema.replace('SW_', '')
@@ -423,10 +497,10 @@ def executar_auditoria_original(conn, ano, mes):
             JOIN SW_PUBLICO.FOLHA_TAB_TIPO t ON f1.ID_TIPO_FOLHA = t.ID_TIPO_FOLHA
             JOIN {schema}.FOLHA_CODIGO_SEFAZ fs ON fs.ID_CODIGO_SEFAZ = f1.ID_CODIGO_SEFAZ
             WHERE f1.ANO = {ano}
-              AND f1.MES = {int(mes)}
+              AND f1.MES = {mes_filtro}{condicao_13_f1}
               AND (
                    (f1.TIPO_ARQUIVO > '001' AND f1.TIPO_ARQUIVO < '020')
-                   OR 
+                   OR
                    (f1.TIPO_ARQUIVO > '020')
               )
               AND NOT EXISTS (
@@ -435,8 +509,8 @@ def executar_auditoria_original(conn, ano, mes):
                   WHERE f2.ANO = f1.ANO
                     AND f2.MES = f1.MES
                     AND f2.TIPO_FOLHA_SEFAZ = f1.TIPO_FOLHA_SEFAZ
-                    AND f2.TIPO_ARQUIVO = 
-                        CASE 
+                    AND f2.TIPO_ARQUIVO =
+                        CASE
                             WHEN f1.TIPO_ARQUIVO < '020' THEN '001'
                             ELSE '020'
                         END
@@ -457,6 +531,8 @@ def executar_auditoria_antigo(conn, ano, mes):
     schemas = [row[0] for row in cursor.fetchall()]
     cursor.close()
 
+    mes_filtro, condicao_13_f1, _, _ = _regras_mes_13(mes)
+
     query_parts = []
     for schema in schemas:
         orgao_nome = schema.replace('SW_', '')
@@ -476,7 +552,7 @@ def executar_auditoria_antigo(conn, ano, mes):
             FROM {schema}.FOLHA f
             JOIN SW_PUBLICO.FOLHA_TAB_TIPO t ON f.ID_TIPO_FOLHA = t.ID_TIPO_FOLHA
             JOIN {schema}.FOLHA_CODIGO_SEFAZ fs ON fs.ID_CODIGO_SEFAZ = f.ID_CODIGO_SEFAZ
-            WHERE f.ANO = {ano} AND f.MES = {int(mes)}
+            WHERE f.ANO = {ano} AND f.MES = {mes_filtro}{condicao_13_f1}
             AND (
                 (f.ID_TIPO_FOLHA = 1000000 AND f.TIPO_ARQUIVO <> '001')
                 OR
@@ -489,9 +565,9 @@ def executar_auditoria_antigo(conn, ano, mes):
 
     query_final = " UNION ALL ".join(query_parts) + " ORDER BY CODIGO_SEFAZ, TIPO_ARQUIVO, TIPO_FOLHA_SEFAZ, CODIGO_RELATORIO, ORGAO"
     df = pd.read_sql(query_final, conn)
-    
+
     if not df.empty:
         df = df[["ID_FOLHA", "ORGAO", "CODIGO_SEFAZ", "CHAVE_FOLHA", "DESCRICAO", "DATA_CADASTRO", "DATA_FECHAMENTO", "DESCRICAO_TIPO", "TIPO_ARQUIVO", "TIPO_REGISTRO", "QTDE_REGISTROS"]]
-    
+
     return _gerar_link_siape(df)
 

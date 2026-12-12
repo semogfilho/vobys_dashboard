@@ -19,15 +19,15 @@ from auditoria import (
 def render(conn, ano, mes, sub_opcao="Consistência Folha", *args, **kwargs):
     """
     Renderiza a view de Consistência Folha.
-    Compatível com o novo modelo dinâmico (onde cada view é isolada) 
+    Compatível com o novo modelo dinâmico (onde cada view é isolada)
     e com chamadas legadas (porta 8501) que utilizam o parâmetro sub_opcao.
     """
-    
+
     # Normalização caso venha o dicionário ou valor legado
     if isinstance(sub_opcao, dict):
         sub_opcao = "Consistência Folha"
 
-    # Se porventura for chamado de forma legada pedindo Dados Bancários ou Auditoria de Integridade, 
+    # Se porventura for chamado de forma legada pedindo Dados Bancários ou Auditoria de Integridade,
     # mantemos o redirecionamento interno para não quebrar nada:
     if sub_opcao == "Auditoria de Integridade":
         _renderizar_auditoria_integridade(conn, ano, mes)
@@ -38,7 +38,7 @@ def render(conn, ano, mes, sub_opcao="Consistência Folha", *args, **kwargs):
     elif sub_opcao == "Novos Colaboradores":
         st.subheader("👥 Novos Colaboradores")
         df = colaboradores_novatos.executar_auditoria_novatos(conn, ano, mes)
-        st.dataframe(df)
+        st.dataframe(df, use_container_width=True, hide_index=True)
         return
 
     # -------------------------------------------------------------
@@ -55,37 +55,37 @@ def render(conn, ano, mes, sub_opcao="Consistência Folha", *args, **kwargs):
         filtrar_inconsistencias = st.checkbox("🔍 Apenas Inconsistências", value=True)
 
     # Passa o estado do checkbox para a função
-    df_consistencia = tipo_folha_x_tipo_arquivo_sefaz.executar_auditoria(conn, ano, mes, apenas_inconsistentes=filtrar_inconsistencias)
+    df_consistencia = tipo_folha_x_tipo_arquivo_sefaz.executar_auditoria(
+        conn, ano, mes, apenas_inconsistentes=filtrar_inconsistencias
+    )
 
     if df_consistencia is not None and not df_consistencia.empty:
         df_exibicao = df_consistencia.copy()
 
-        # 1. Função para formatar o link com o atributo 'title' (Exibe a dica ao passar o rato)
-        def formatar_link_com_tooltip(url_val):
-            if pd.isna(url_val) or not str(url_val).strip():
-                return ""
-            val_str = str(url_val)
-            # Extrai o texto após o '#' (ou usa o valor original)
-            texto = val_str.split('#')[-1] if '#' in val_str else val_str
-            return f'<a href="{val_str}" target="_blank" title="Clique para abrir os detalhes da folha no SIAPE" style="color: #1f77b4; text-decoration: underline; font-weight: 500;">{texto}</a>'
+        # 1. Prepara a coluna de link (URL completa; o LinkColumn exibe o trecho após '#')
+        tem_link_folha = False
+        if "DESCRICAO_TIPO" in df_exibicao.columns:
+            def normalizar_url(val):
+                if pd.isna(val) or not str(val).strip():
+                    return None
+                return str(val).strip()
 
-        if 'DESCRICAO_TIPO' in df_exibicao.columns:
-            df_exibicao['DESCRICAO_TIPO'] = df_exibicao['DESCRICAO_TIPO'].apply(formatar_link_com_tooltip)
+            df_exibicao["DESCRICAO_TIPO"] = df_exibicao["DESCRICAO_TIPO"].apply(normalizar_url)
+            tem_link_folha = True
 
-        # 2. Formatação das colunas de data
-        for col in ['DATA_FECHAMENTO', 'DATA_CADASTRO']:
+        # 2. Formatação e tipagem das colunas de data para ordenação real por data/hora
+        for col in ["DATA_FECHAMENTO", "DATA_CADASTRO"]:
             if col in df_exibicao.columns:
-                df_exibicao[col] = pd.to_datetime(df_exibicao[col], errors='coerce').dt.strftime('%d-%m-%Y %H:%M:%S').fillna('')
+                df_exibicao[col] = pd.to_datetime(df_exibicao[col], errors="coerce")
 
-        # 3. Formatação da coluna SITUACAO (Destaque em vermelho quando inconsistente)
-        if 'SITUACAO' in df_exibicao.columns:
-            def formatar_situacao(val):
-                if val is not None:
-                    val_str = str(val).lower()
-                    if 'duplicado' in val_str or 'fora da sequencia' in val_str:
-                        return f'<span style="color: #ff4b4b; font-weight: bold;">{val}</span>'
-                return str(val) if val is not None else ''
-            df_exibicao['SITUACAO'] = df_exibicao['SITUACAO'].apply(formatar_situacao)
+        # 3. Tipagem numérica para ordenação correta em colunas numéricas
+        for col_num in ["ID_FOLHA", "QTDE PAGAMENTOS"]:
+            if col_num in df_exibicao.columns:
+                df_exibicao[col_num] = pd.to_numeric(df_exibicao[col_num], errors="coerce")
+
+        # 4. Garante texto limpo em SITUACAO para pesquisa e ordenação
+        if "SITUACAO" in df_exibicao.columns:
+            df_exibicao["SITUACAO"] = df_exibicao["SITUACAO"].fillna("").astype(str)
 
         # Renomeia os cabeçalhos para exibição
         colunas_renomeadas = {
@@ -93,66 +93,53 @@ def render(conn, ano, mes, sub_opcao="Consistência Folha", *args, **kwargs):
             "DATA_FECHAMENTO": "Data Fechamento",
             "DATA_CADASTRO": "Data Cadastro",
             "SITUACAO": "Situação",
-            "QTDE PAGAMENTOS": "Qtde Pagamentos"
+            "QTDE PAGAMENTOS": "Qtde Pagamentos",
         }
         df_exibicao.rename(columns=colunas_renomeadas, inplace=True)
 
-        # Converte para tabela HTML permitindo tooltips e estilos avançados
-        html_tabela = df_exibicao.to_html(escape=False, index=False, classes="custom-df-table")
+        column_cfg = {
+            "Data Fechamento": st.column_config.DatetimeColumn(
+                "Data Fechamento",
+                format="DD/MM/YYYY HH:mm:ss",
+            ),
+            "Data Cadastro": st.column_config.DatetimeColumn(
+                "Data Cadastro",
+                format="DD/MM/YYYY HH:mm:ss",
+            ),
+            "Qtde Pagamentos": st.column_config.NumberColumn(
+                "Qtde Pagamentos",
+                format="%d",
+            ),
+        }
 
-        # Estilo CSS sem recuo de espaços
-        css = textwrap.dedent("""
-        <style>
-        .custom-df-container {
-            width: 100%;
-            overflow-x: auto;
-            border: 1px solid #e6e8eb;
-            border-radius: 8px;
-            margin-bottom: 1rem;
-        }
-        .custom-df-table {
-            width: 100%;
-            border-collapse: collapse;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-            font-size: 14px;
-            color: #31333f;
-        }
-        .custom-df-table thead tr {
-            background-color: #f8f9fb;
-            border-bottom: 1px solid #e6e8eb;
-            text-align: left;
-        }
-        .custom-df-table th, .custom-df-table td {
-            padding: 10px 14px;
-            white-space: nowrap;
-            border-bottom: 1px solid #f0f2f6;
-        }
-        .custom-df-table tbody tr:nth-of-type(even) {
-            background-color: #fafbfc;
-        }
-        .custom-df-table tbody tr:hover {
-            background-color: #f0f5ff;
-        }
-        </style>
-        """).strip()
+        if tem_link_folha and "Descrição da Folha" in df_exibicao.columns:
+            column_cfg["Descrição da Folha"] = st.column_config.LinkColumn(
+                "Descrição da Folha",
+                display_text=r"#(.+)$",
+            )
 
-        html_final = f'{css}\n<div class="custom-df-container">\n{html_tabela}\n</div>'
-
-        # Renderiza a tabela HTML formatada no Streamlit
-        st.markdown(html_final, unsafe_allow_html=True)
+        st.dataframe(
+            df_exibicao,
+            use_container_width=True,
+            hide_index=True,
+            column_config=column_cfg,
+        )
 
         # --- RODAPÉ: TOTAL DE REGISTROS E QTDE PAGAMENTOS ---
         st.markdown("---")
-        col_metrica1, col_metrica2 = st.columns(2)
-
         total_linhas = len(df_consistencia)
-        total_pagamentos = df_consistencia["QTDE PAGAMENTOS"].sum() if "QTDE PAGAMENTOS" in df_consistencia.columns else 0
 
-        with col_metrica1:
+        if not filtrar_inconsistencias and "QTDE PAGAMENTOS" in df_consistencia.columns:
+            col_metrica1, col_metrica2 = st.columns(2)
+            total_pagamentos = pd.to_numeric(df_consistencia["QTDE PAGAMENTOS"], errors="coerce").fillna(0).sum()
+
+            with col_metrica1:
+                st.metric(label="📌 Total de Registros Listados", value=f"{total_linhas:,.0f}".replace(",", "."))
+
+            with col_metrica2:
+                st.metric(label="qtde_pagamentos", value=f"{total_pagamentos:,.0f}".replace(",", "."))
+        else:
             st.metric(label="📌 Total de Registros Listados", value=f"{total_linhas:,.0f}".replace(",", "."))
-
-        with col_metrica2:
-            st.metric(label="qtde_pagamentos", value=f"{total_pagamentos:,.0f}".replace(",", "."))
 
     else:
         st.warning("Nenhum registro encontrado para o filtro selecionado.")
@@ -280,13 +267,13 @@ def _renderizar_auditoria_integridade(conn, ano, mes):
 
             with aba2:
                 if not dif_json.empty:
-                    st.dataframe(dif_json.drop(columns=['MATRICULA_LIMPO', 'CPF_LIMPO', 'chave', 'dataPagamento'], errors='ignore'), use_container_width=True, hide_index=False)
+                    st.dataframe(dif_json.drop(columns=['MATRICULA_LIMPA', 'CPF_LIMPO', 'chave', 'dataPagamento'], errors='ignore'), use_container_width=True, hide_index=False)
                 else:
                     st.info("Nenhum registro divergente.")
 
             with aba3:
                 if not cpfs_faltantes_na_folha.empty:
-                    st.dataframe(cpfs_faltantes_na_folha.drop(columns=['MATRICULA_LIMPO', 'CPF_LIMPO', 'chave', 'dataPagamento'], errors='ignore'), use_container_width=True, hide_index=False)
+                    st.dataframe(cpfs_faltantes_na_folha.drop(columns=['MATRICULA_LIMPA', 'CPF_LIMPO', 'chave', 'dataPagamento'], errors='ignore'), use_container_width=True, hide_index=False)
                 else:
                     st.success("Nenhum CPF faltando na folha.")
 
@@ -302,7 +289,7 @@ def _renderizar_auditoria_integridade(conn, ano, mes):
                         'CHAVE_FOLHA': lambda x: ", ".join(x.dropna().astype(str).unique()),
                         'COD_INSTITUCIONAL': lambda x: ", ".join(x.dropna().astype(str).unique())
                     })
-                    
+
                     st.dataframe(
                         df_agrupado_cpf[['NOME', 'CPF_PESSOA', 'COD_INSTITUCIONAL', 'ORGAO', 'CHAVE_FOLHA', 'SALDO_LIQUIDO']],
                         use_container_width=True,

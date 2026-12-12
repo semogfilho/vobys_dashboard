@@ -31,7 +31,7 @@ if not st.session_state.get("autenticado", False):
             }
 
             /* Container principal centralizado e compacto */
-            .main .block-container, 
+            .main .block-container,
             [data-testid="stMainBlockContainer"],
             [data-testid="stAppViewBlockContainer"] {
                 max-width: 380px !important;
@@ -148,7 +148,7 @@ def obter_usuario_logado():
     nome = st.session_state.get("nome_usuario", "Usuário")
     login = st.session_state.get("login_atual", "jose.gomes")
     perfil = st.session_state.get("perfil_usuario", "a")
-    
+
     perfis_nomes = {
         "1": "Administrador", "a": "Administrador",
         "2": "Gerente", "g": "Gerente",
@@ -157,7 +157,7 @@ def obter_usuario_logado():
         "comum": "Comum"
     }
     perfil_nome = perfis_nomes.get(str(perfil).lower(), "Administrador")
-    
+
     return {
         "usuario": login,
         "nome": nome,
@@ -190,7 +190,7 @@ def carregar_modulos_do_banco(perfil_id, login_usuario=""):
                 ORDER BY m.ordem ASC
             """
             df = pd.read_sql(query, conn, params={"p1": p_str, "p2": p_str})
-            
+
             if df.empty:
                 query_alt = """
                     SELECT DISTINCT m.id, m.nome_menu, m.arquivo_view, m.icone, m.ordem
@@ -230,8 +230,8 @@ def main():
                     margin-bottom: -0.2rem !important;
                     letter-spacing: 1px;
                 }
-                div[data-testid="stSidebar"] p, 
-                div[data-testid="stSidebar"] span, 
+                div[data-testid="stSidebar"] p,
+                div[data-testid="stSidebar"] span,
                 div[data-testid="stSidebar"] label {
                     font-size: 1rem !important;
                 }
@@ -272,7 +272,7 @@ def main():
         st.divider()
 
         st.markdown(f"### 👤 {usuario_atual.get('nome', 'Usuário')}")
-        
+
         sefaz_autenticado = st.session_state.get("sefaz_auth", False)
         if sefaz_autenticado:
             st.markdown("🟢 **SEFAZ:** Conectado")
@@ -286,7 +286,9 @@ def main():
         st.divider()
 
         hoje = datetime.date.today()
-        if hoje.day >= 21:
+        if hoje.month == 12 and 10 <= hoje.day < 12:
+            mes_sugerido, ano_sugerido = 13, hoje.year
+        elif hoje.day >= 21:
             if hoje.month == 12:
                 mes_sugerido, ano_sugerido = 1, hoje.year + 1
             else:
@@ -295,29 +297,38 @@ def main():
             mes_sugerido, ano_sugerido = hoje.month, hoje.year
 
         lista_anos = [2026, 2025, 2024, 2023]
-        if ano_sugerido not in lista_anos: 
+        if ano_sugerido not in lista_anos:
             lista_anos.insert(0, ano_sugerido)
-        
+
         ano = st.selectbox("Ano:", lista_anos, index=lista_anos.index(ano_sugerido))
-        meses_lista = {1: "Jan", 2: "Fev", 3: "Mar", 4: "Abr", 5: "Mai", 6: "Jun", 7: "Jul", 8: "Ago", 9: "Set", 10: "Out", 11: "Nov", 12: "Dez", 13: "13º"}
-        mes = st.selectbox("Mês:", list(meses_lista.keys()), index=mes_sugerido - 1, format_func=lambda x: meses_lista[x])
+        meses_lista = {
+            1: "Jan", 2: "Fev", 3: "Mar", 4: "Abr", 5: "Mai", 6: "Jun",
+            7: "Jul", 8: "Ago", 9: "Set", 10: "Out", 11: "Nov", 12: "Dez", 13: "13º"
+        }
+        opcoes_meses = list(meses_lista.keys())
+        mes = st.selectbox(
+            "Mês:",
+            opcoes_meses,
+            index=opcoes_meses.index(mes_sugerido),
+            format_func=lambda x: meses_lista[x]
+        )
         st.divider()
 
         modulos = carregar_modulos_do_banco(usuario_atual["perfil_id"], usuario_atual["usuario"])
-        
+
         opcoes_menu = {}
         modulo_ativo = None
-        
+
         if modulos:
             opcoes_menu = {str(m.get("NOME_MENU") or m.get("nome_menu")): m for m in modulos}
-            
+
             if "menu_atual" not in st.session_state or st.session_state.menu_atual not in opcoes_menu:
                 st.session_state.menu_atual = list(opcoes_menu.keys())[0]
 
             escolha_menu = st.sidebar.radio(
-                "Menu:", 
-                options=list(opcoes_menu.keys()), 
-                index=list(opcoes_menu.keys()).index(st.session_state.menu_atual), 
+                "Menu:",
+                options=list(opcoes_menu.keys()),
+                index=list(opcoes_menu.keys()).index(st.session_state.menu_atual),
                 key="menu_principal"
             )
             st.session_state.menu_atual = escolha_menu
@@ -329,7 +340,8 @@ def main():
         st.divider()
         st.markdown('<div class="botao-sair-container">', unsafe_allow_html=True)
         if st.button("Sair"):
-            for key in list(st.session_state.keys()): del st.session_state[key]
+            for key in list(st.session_state.keys()):
+                del st.session_state[key]
             st.query_params.clear()
             st.rerun()
         st.markdown('</div>', unsafe_allow_html=True)
@@ -344,7 +356,7 @@ def main():
     try:
         nome_modulo_import = str(caminho_view).replace("views.", "")
         view_module = importlib.import_module(nome_modulo_import)
-        
+
         if hasattr(view_module, "render"):
             try:
                 # 1. Tenta passar com sub_opcao nomeado (para views unificadas)
@@ -353,27 +365,18 @@ def main():
                 try:
                     # 2. Tenta a assinatura específica do módulo Responsável
                     view_module.render(
-                        conn=obter_conexao(), 
-                        ano_selecionado=ano, 
-                        mes_chave=mes, 
+                        conn=obter_conexao(),
+                        ano_selecionado=ano,
+                        mes_chave=mes,
                         meses_disponiveis=meses_lista
                     )
                 except TypeError:
-                    try:
-                        # 3. Tenta a assinatura padrão com meses_lista
-                        view_module.render(obter_conexao(), ano, mes, meses_lista)
-                    except TypeError:
-                        try:
-                            # 4. Tenta (conn, ano, mes)
-                            view_module.render(obter_conexao(), ano, mes)
-                        except TypeError:
-                            # 5. Tenta apenas (conn)
-                            view_module.render(obter_conexao())
+                    # 3. Fallback posicional padrão
+                    view_module.render(obter_conexao(), ano, mes)
         else:
-            st.info(f"Módulo **{nome_exibicao}** carregado com sucesso.")
+            st.error(f"O módulo '{nome_modulo_import}' não possui função 'render'.")
     except Exception as e:
-        st.warning(f"Aviso ao carregar o arquivo físico ({caminho_view}): {e}")
-        st.info(f"Acessando o módulo: **{nome_exibicao}**.")
+        st.error(f"Erro ao carregar a view '{caminho_view}': {e}")
 
 if __name__ == "__main__":
     main()

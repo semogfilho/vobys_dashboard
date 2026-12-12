@@ -5,6 +5,24 @@ import os
 import re
 from datetime import datetime
 
+
+def _condicao_periodo_sql(ano_selecionado, mes_chave, alias="si"):
+    ano_int = int(ano_selecionado)
+    mes_int = int(mes_chave)
+    prefixo_col = f"{alias}." if alias else ""
+    if mes_int == 13:
+        return (
+            f"{prefixo_col}ano = {ano_int} AND ("
+            f"({prefixo_col}mes = 12 AND ("
+            f"UPPER(NVL({prefixo_col}chave_folha, '')) LIKE '%13/%' "
+            f"OR UPPER(NVL({prefixo_col}chave_folha, '')) LIKE '%13-%' "
+            f"OR UPPER(NVL({prefixo_col}chave_folha, '')) LIKE '%GRAT%' "
+            f"OR UPPER(NVL({prefixo_col}chave_folha, '')) LIKE '%DECIMO%'"
+            f")) OR {prefixo_col}mes = 13)"
+        )
+    return f"{prefixo_col}ano = {ano_int} AND {prefixo_col}mes = {mes_int}"
+
+
 def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
     # --- CSS AVANÇADO PARA PADRONIZAÇÃO DO LAYOUT ---
     st.markdown("""
@@ -34,6 +52,8 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
     st.markdown("---")
 
     cursor = conn.cursor()
+    where_sql = _condicao_periodo_sql(ano_selecionado, mes_chave, alias="si")
+    comp_arq = f"{int(ano_selecionado)}{int(mes_chave):02d}"
 
     sql_estrategico = f"""
         SELECT
@@ -46,7 +66,7 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
             TRIM(codigo_relatorio) AS RELATORIO
         FROM sw_publico.SIAFE_EVENTO_INTEGRACAO si
         join sw_publico.empresa e on si.id_empresa=e.id_empresa
-        WHERE ano = {ano_selecionado} AND mes = {int(mes_chave)}
+        WHERE {where_sql}
     """
 
     with st.spinner("Realizando batimento bidirecional..."):
@@ -76,7 +96,7 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
                     else:
                         pasta, prefixo = '/home/vobys/ftp/data/SIAPE-FOLHAS/', 'FP_'
 
-                    nome_base = f"{tipo_folha}_{ano_selecionado}{int(mes_chave):02d}_{tipo_arq}_{relatorio}.csv"
+                    nome_base = f"{tipo_folha}_{comp_arq}_{tipo_arq}_{relatorio}.csv"
 
                     caminho_principal = os.path.join(pasta, f"{prefixo}{sefaz}_{nome_base}")
                     sefaz_lpad = str(sefaz).zfill(3)
@@ -92,7 +112,12 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
                         banco_para_ftp_encontrados[tipo_limpo] += 1
                         set_arquivos_banco.add(nome_arq_alternativo)
                     else:
-                        categoria_desc = "SIAPE-COLABORADORES (V1)" if tipo_limpo == 'V1' else ("SIAPE-CREDITOS (V2)" if tipo_limpo == 'V2' else ("SIAPE-FOLHA_ORCAMENTARIO (V3)" if tipo_limpo == 'V3' else "SIAPE_FOLHA_PATRONAL (V4)"))
+                        categoria_desc = (
+                            "SIAPE-COLABORADORES (V1)" if tipo_limpo == 'V1'
+                            else ("SIAPE-CREDITOS (V2)" if tipo_limpo == 'V2'
+                            else ("SIAPE-FOLHA_ORCAMENTARIO (V3)" if tipo_limpo == 'V3'
+                            else "SIAPE_FOLHA_PATRONAL (V4)"))
+                        )
                         arquivos_faltantes_no_ftp.append({
                             "ID_SIAPE": id_reg,
                             "SIGLA": id_sigla,
@@ -111,21 +136,21 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
             total_arquivos_fisicos_pasta = {'V1': 0, 'V2': 0, 'V3': 0, 'V4': 0}
             arquivos_orfaos_no_banco = []
             arquivos_em_duplicidade = []
-            competencia_busca = f"{ano_selecionado}{int(mes_chave):02d}"
-
             rastreio_arquivos_vistos = {}
 
             for pasta, tipo_escopo in pastas_alvo:
                 if os.path.exists(pasta):
                     for arquivo in os.listdir(pasta):
-                        if arquivo.endswith('.csv') and competencia_busca in arquivo:
+                        if arquivo.endswith('.csv') and comp_arq in arquivo:
                             caminho_completo = os.path.join(pasta, arquivo)
 
-                            # Identifica categoria do arquivo físico
+                            # Identifica categoria do arquivo físico e soma na pasta
                             if 'FP_COL_' in arquivo:
                                 nome_categoria = "SIAPE-COLABORADORES (V1)"
+                                total_arquivos_fisicos_pasta['V1'] += 1
                             elif 'FP_CRE_' in arquivo:
                                 nome_categoria = "SIAPE-CREDITOS (V2)"
+                                total_arquivos_fisicos_pasta['V2'] += 1
                             else:
                                 if re.search(r'_[89]_', arquivo):
                                     nome_categoria = "SIAPE_FOLHA_PATRONAL (V4)"
@@ -133,11 +158,6 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
                                 else:
                                     nome_categoria = "SIAPE-FOLHA_ORCAMENTARIO (V3)"
                                     total_arquivos_fisicos_pasta['V3'] += 1
-
-                            if tipo_escopo == 'V1':
-                                total_arquivos_fisicos_pasta['V1'] += 1
-                            elif tipo_escopo == 'V2':
-                                total_arquivos_fisicos_pasta['V2'] += 1
 
                             # Controle de Duplicidade no Storage Físico
                             if arquivo in rastreio_arquivos_vistos:
@@ -147,6 +167,10 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
                                 arquivos_em_duplicidade.append({
                                     "CATEGORIA": nome_categoria,
                                     "ARQUIVO_DUPLICADO": arquivo,
+                                    "ID_SIAFE_EVENTO_INTEGRACAO": "",
+                                    "ID_FOLHA": "",
+                                    "CHAVE_FOLHA": "",
+                                    "TIPO_ARQUIVO": "",
                                     "DATA_MODIFICACAO": data_str,
                                     "CAMINHO_COMPLETO": caminho_completo,
                                     "STATUS": "Arquivo Físico Duplicado no Storage"
@@ -168,6 +192,7 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
                                 })
 
             # --- 2.1. DETECÇÃO DE DUPLICIDADE LÓGICA (METADADOS/BANCO) ---
+            where_dup_sql = _condicao_periodo_sql(ano_selecionado, mes_chave, alias="")
             sql_duplicidade_banco = f"""
                 SELECT
                     LPAD(codigo_sefaz, 3, '0') AS codigo_sefaz,
@@ -175,9 +200,17 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
                     codigo_relatorio,
                     ind_tipo_requisicao,
                     tipo_folha_sefaz,
+                    LISTAGG(DISTINCT TO_CHAR(id_siafe_evento_integracao), ', ')
+                        WITHIN GROUP (ORDER BY id_siafe_evento_integracao) AS ids_evento,
+                    LISTAGG(DISTINCT NVL(TO_CHAR(id_folha), '-'), ', ')
+                        WITHIN GROUP (ORDER BY NVL(TO_CHAR(id_folha), '-')) AS ids_folha,
+                    LISTAGG(DISTINCT NVL(TRIM(chave_folha), '-'), ', ')
+                        WITHIN GROUP (ORDER BY NVL(TRIM(chave_folha), '-')) AS chaves_folha,
+                    LISTAGG(DISTINCT NVL(TRIM(tipo_arquivo), '-'), ', ')
+                        WITHIN GROUP (ORDER BY NVL(TRIM(tipo_arquivo), '-')) AS tipos_arquivo,
                     count(0) AS qtde
                 FROM sw_publico.SIAFE_EVENTO_INTEGRACAO
-                WHERE ano = {ano_selecionado} AND mes = {int(mes_chave)}
+                WHERE {where_dup_sql}
                 GROUP BY
                     LPAD(codigo_sefaz, 3, '0'),
                     tipo_arquivo,
@@ -189,7 +222,10 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
             cursor.execute(sql_duplicidade_banco)
             rows_dup_banco = cursor.fetchall()
 
-            for cod_sef, t_arq, cod_rel, ind_req, t_folha, qtde in rows_dup_banco:
+            for (
+                cod_sef, t_arq, cod_rel, ind_req, t_folha,
+                ids_evento, ids_folha, chaves_folha, tipos_arquivo, qtde
+            ) in rows_dup_banco:
                 tipo_limpo = str(ind_req).strip().upper()
                 if tipo_limpo == 'V1':
                     cat_desc = "SIAPE-COLABORADORES (V1)"
@@ -202,9 +238,8 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
 
                 sub_t_folha = str(t_folha).strip()[1:2] if t_folha and len(str(t_folha).strip()) >= 2 else "X"
                 prefixo_arq = "FP_COL_" if tipo_limpo == 'V1' else ("FP_CRE_" if tipo_limpo == 'V2' else "FP_")
-                nome_arq_gerado = f"{prefixo_arq}{cod_sef}_{sub_t_folha}_{ano_selecionado}{int(mes_chave):02d}_{t_arq}_{cod_rel}.csv"
+                nome_arq_gerado = f"{prefixo_arq}{cod_sef}_{sub_t_folha}_{comp_arq}_{t_arq}_{cod_rel}.csv"
 
-                # Descobre o caminho físico padrão para exibir na listagem de duplicados, se existir
                 if tipo_limpo == 'V1':
                     pasta_alvo_dup = '/home/vobys/ftp/data/SIAPE-COLABORADORES/'
                 elif tipo_limpo == 'V2':
@@ -222,6 +257,10 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
                 arquivos_em_duplicidade.append({
                     "CATEGORIA": cat_desc,
                     "ARQUIVO_DUPLICADO": nome_arq_gerado,
+                    "ID_SIAFE_EVENTO_INTEGRACAO": ids_evento or "",
+                    "ID_FOLHA": ids_folha or "",
+                    "CHAVE_FOLHA": chaves_folha or "",
+                    "TIPO_ARQUIVO": tipos_arquivo or (str(t_arq).strip() if t_arq is not None else ""),
                     "DATA_MODIFICACAO": data_mod_str,
                     "CAMINHO_COMPLETO": caminho_absoluto_dup,
                     "STATUS": f"Registro Duplicado na Base de Dados (Qtd: {qtde})"
@@ -371,6 +410,10 @@ def render(conn, ano_selecionado, mes_chave, meses_disponiveis):
                         column_config={
                             "CATEGORIA": st.column_config.TextColumn("DIRETÓRIO DA PASTA"),
                             "ARQUIVO_DUPLICADO": st.column_config.TextColumn("NOME DO ARQUIVO"),
+                            "ID_SIAFE_EVENTO_INTEGRACAO": st.column_config.TextColumn("ID EVENTO INTEGRAÇÃO"),
+                            "ID_FOLHA": st.column_config.TextColumn("ID FOLHA"),
+                            "CHAVE_FOLHA": st.column_config.TextColumn("CHAVE FOLHA"),
+                            "TIPO_ARQUIVO": st.column_config.TextColumn("TIPO ARQUIVO"),
                             "DATA_MODIFICACAO": st.column_config.TextColumn("DATA DO ARQUIVO"),
                             "CAMINHO_COMPLETO": st.column_config.TextColumn("ENDEREÇO ABSOLUTO"),
                             "STATUS": st.column_config.TextColumn("STATUS DA AUDITORIA")

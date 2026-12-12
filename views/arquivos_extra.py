@@ -281,11 +281,11 @@ def render_bloco_processamento(
         num_sup_limpo = str(numero_suplementar).strip()
         codigo_externo = num_sup_limpo.zfill(3) if num_sup_limpo.isdigit() and int(num_sup_limpo) >= 2 else "002"
         if callable(sql):
-            sql = sql("suplementar", codigo_externo)
+            sql = sql("suplementar", codigo_externo, mes)
     else:
         codigo_externo = "001"
         if callable(sql):
-            sql = sql("ordinaria", "001")
+            sql = sql("ordinaria", "001", mes)
 
     if cod_unidade and cod_relatorio:
         tipo_folha_val = 8 if str(cod_unidade) == "120" else 9
@@ -294,7 +294,7 @@ def render_bloco_processamento(
         nome_arquivo_base = f"PATRONAL_{id_chave.upper()}_{ano}{int(mes):02d}_{codigo_externo}"
 
     st.subheader(f"{titulo} - {nome_arquivo_base}")
-    
+
     data_key = f"df_extra_{id_chave}_{ano}_{mes}_{codigo_externo}"
     json_raw_key = f"json_raw_{id_chave}_{ano}_{mes}_{codigo_externo}"
     retorno_key = f"retorno_envio_{id_chave}_{ano}_{mes}_{codigo_externo}"
@@ -398,7 +398,7 @@ def render_bloco_processamento(
         with st.spinner("A consultar recibo na SEFAZ..."):
             sucesso, retorno = consultar_recibo_sefaz(ano, mes, cod_unidade, cod_relatorio, codigo_externo)
             st.session_state[flag_consulta_key] = False
-            st.session_state[retorno_key] = retorno  
+            st.session_state[retorno_key] = retorno
             if sucesso:
                 st.success("Consulta realizada com sucesso!")
                 st.rerun()
@@ -488,7 +488,7 @@ def render_bloco_processamento(
                 </div>
             </div>
             """, unsafe_allow_html=True)
-                
+
         elif isinstance(resp_sefaz, list) and len(resp_sefaz) == 0:
             st.warning("⚠️ A consulta retornou uma lista vazia. Nenhum registo encontrado para os parâmetros informados.")
         else:
@@ -497,7 +497,7 @@ def render_bloco_processamento(
     if df_gerado is not None and not df_gerado.empty:
         with st.expander("🔍 Visualizar Prévia dos Dados", expanded=False):
             df_exibicao = df_gerado.copy()
-            
+
             # Transforma idSiafeEvento em link HTML se o status não for VALIDADO
             if 'idSiafeEvento' in df_exibicao.columns and 'status' in df_exibicao.columns:
                 def formatar_id_link(row):
@@ -535,7 +535,7 @@ def render_bloco_processamento(
 
             col_v = 'valor' if 'valor' in df_exibicao.columns else ('VANTAGENS' if 'VANTAGENS' in df_exibicao.columns else None)
             col_d = 'valorDesconto' if 'valorDesconto' in df_exibicao.columns else ('DESCONTOS' if 'DESCONTOS' in df_exibicao.columns else None)
-            
+
             tot_v = df_exibicao[col_v].sum() if col_v else 0.0
             tot_d = df_exibicao[col_d].sum() if col_d else 0.0
 
@@ -550,7 +550,7 @@ def render_bloco_processamento(
                     )
 
             html_tabela = df_tabela_formatada.to_html(index=True, classes="custom-preview-table", escape=False)
-            
+
             html_completo = f"""
             <style>
                 .preview-container {{
@@ -587,7 +587,7 @@ def render_bloco_processamento(
                 .custom-preview-table th:last-child {{
                     border-top-right-radius: 8px;
                 }}
-                .custom-preview-table th:nth-last-child(-n+2), 
+                .custom-preview-table th:nth-last-child(-n+2),
                 .custom-preview-table td:nth-last-child(-n+2) {{
                     text-align: right !important;
                 }}
@@ -632,7 +632,7 @@ def render_bloco_processamento(
                 </div>
             </div>
             """
-            
+
             altura_componente = min(max(180, (len(df_tabela_formatada) + 1) * 39 + 60), 450)
             components.html(html_completo, height=altura_componente, scrolling=True)
 
@@ -642,17 +642,17 @@ def render(conn, ano, mes, meses_lista=None):
         meses_lista = {
             1: "Janeiro", 2: "Fevereiro", 3: "Março", 4: "Abril",
             5: "Maio", 6: "Junho", 7: "Julho", 8: "Agosto",
-            9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro"
+            9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro", 13: "13º"
         }
 
     st.title("📁 Gerador e Transmissor de Arquivos Extras")
     mes_nome = meses_lista.get(int(mes), str(mes))
-    
+
     col_comp, col_painel = st.columns([1.2, 4])
-    
+
     with col_comp:
         st.caption(f"**Competência:** {mes_nome}/{ano}")
-        
+
     with col_painel:
         cache_key_sup = f"lista_sup_{ano}_{mes}"
         if cache_key_sup not in st.session_state:
