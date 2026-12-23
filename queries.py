@@ -313,4 +313,194 @@ def get_query_json_patronal_emgerpi(ano, mes, codigo_externo=None):
                  )
              ) jt
     """
+def get_query_auditoria_maternidade_seduc(ano: int, mes: int, folhas_ids=None) -> str:
+    """Retorna a consulta Oracle de concomitância de licença maternidade na SEDUC (dedup por CPF + vigência)."""
+    filtro_folhas = ""
+    if folhas_ids:
+        ids_limpos = ", ".join(str(int(x)) for x in folhas_ids)
+        filtro_folhas = f"\n              AND f.id_folha IN ({ids_limpos})"
+
+    return f"""
+        WITH
+        cpf_pessoa_norm AS (
+            SELECT
+                id_pessoa,
+                MAX(
+                    NULLIF(REGEXP_REPLACE(NVL(cpf_pessoa, ''), '[^0-9]', ''), '')
+                ) AS cpf_digitos
+            FROM SW_PUBLICO.pessoa_doc_cpf
+            GROUP BY id_pessoa
+        ),
+        base_seduc AS (
+            SELECT
+                f.id_folha,
+                NVL(f.chave_folha, TO_CHAR(f.id_folha)) AS desc_folha,
+                f.ano,
+                f.mes,
+                p.id_pessoa,
+                cpn.cpf_digitos AS cpf,
+                CASE
+                    WHEN LENGTH(cpn.cpf_digitos) = 11 THEN cpn.cpf_digitos
+                    ELSE 'ID_' || TO_CHAR(p.id_pessoa)
+                END AS cpf_chave,
+                fu.id_funcionario,
+                pv.id_pessoa_vinculo,
+                COALESCE(
+                    NULLIF(TRIM(TO_CHAR(ff.matr_servidor)), ''),
+                    NULLIF(TRIM(TO_CHAR(ff.cod_institucional)), ''),
+                    NULLIF(TRIM(TO_CHAR(pv.cod_institucional)), '')
+                ) AS matricula,
+                fr.id_rubrica,
+                r.cod_rubrica,
+                r.nome_rubrica,
+                r.tipo,
+                fr.valor_calculado
+            FROM SW_SEDUC.folha f
+            INNER JOIN SW_SEDUC.folha_func_rubrica fr
+                ON fr.id_folha = f.id_folha
+            INNER JOIN SW_SEDUC.funcionario fu
+                ON fu.id_funcionario = fr.id_funcionario
+            INNER JOIN SW_SEDUC.pessoa_vinculo pv
+                ON pv.id_pessoa_vinculo = fu.id_pessoa_vinculo
+            LEFT JOIN SW_SEDUC.folha_func ff
+                ON ff.id_folha = fr.id_folha
+               AND ff.id_funcionario = fr.id_funcionario
+            INNER JOIN SW_PUBLICO.pessoa p
+                ON p.id_pessoa = pv.id_pessoa
+            LEFT JOIN cpf_pessoa_norm cpn
+                ON cpn.id_pessoa = p.id_pessoa
+            INNER JOIN SW_PUBLICO.folha_rubrica r
+                ON r.id_rubrica = fr.id_rubrica
+            WHERE f.ano = :ano
+              AND f.mes = :mes
+              AND NVL(fr.valor_calculado, 0) <> 0{filtro_folhas}
+        ),
+        licencas AS (
+            SELECT
+                ano,
+                mes,
+                cpf_chave,
+                MAX(cpf)             AS cpf,
+                id_folha             AS folha_lic,
+                id_rubrica           AS id_rub_lic,
+                cod_rubrica          AS cod_lic,
+                nome_rubrica         AS desc_lic,
+                LISTAGG(DISTINCT TO_CHAR(id_pessoa), ', ')
+                    WITHIN GROUP (ORDER BY id_pessoa) AS ids_pessoa_lic,
+                LISTAGG(DISTINCT matricula, ', ')
+                    WITHIN GROUP (ORDER BY matricula) AS matriculas_lic,
+                SUM(valor_calculado) AS vl_lic
+            FROM base_seduc
+            WHERE tipo = 'R'
+              AND id_rubrica IN (1553010, 1554787, 1555026, 2116209)
+            GROUP BY
+                ano,
+                mes,
+                cpf_chave,
+                id_folha,
+                id_rubrica,
+                cod_rubrica,
+                nome_rubrica
+        ),
+        pagamentos_por_cpf AS (
+            SELECT
+                cpf_chave,
+                SUM(valor_calculado) AS vl_pag_seduc,
+                COUNT(DISTINCT id_pessoa) AS qtd_id_pessoa,
+                LISTAGG(DISTINCT TO_CHAR(id_pessoa), ', ')
+                    WITHIN GROUP (ORDER BY id_pessoa) AS ids_pessoa_pag,
+                LISTAGG(
+                    DISTINCT id_folha || ':' || NVL(cod_rubrica, TO_CHAR(id_rubrica)),
+                    ', '
+                    ON OVERFLOW TRUNCATE '...' WITH COUNT
+                ) WITHIN GROUP (ORDER BY id_folha, id_rubrica) AS folhas_pag
+            FROM base_seduc
+            WHERE tipo = 'R'
+              AND id_rubrica NOT IN (1553010, 1554787, 1555026, 2116209)
+            GROUP BY cpf_chave
+        ),
+        matriculas_por_cpf AS (
+            SELECT
+                cpf_chave,
+                LISTAGG(DISTINCT matricula, ', ')
+                    WITHIN GROUP (ORDER BY matricula) AS matriculas_func
+            FROM base_seduc
+            WHERE matricula IS NOT NULL
+            GROUP BY cpf_chave
+        ),
+        licencas_vigencia AS (
+            SELECT
+                b.cpf_chave,
+                MAX(ffl.data_cadastro)         AS dt_cadastro_lic,
+                MIN(ffl.data_inicio_aquisicao) AS dt_inicio_lic,
+                MAX(ffl.data_fim_aquisicao)    AS dt_fim_lic,
+                MAX(ffl.data_prevista_retorno) AS dt_prev_retorno,
+                MAX(ffl.data_interrupcao)      AS dt_interrupcao,
+                MAX(ffl.dias_licenca)          AS dias_licenca,
+                LISTAGG(
+                    DISTINCT COALESCE(
+                        REGEXP_SUBSTR(ffl.observacao, '000[0-9]{2}\\.[0-9]{6}/[0-9]{4}-[0-9]{2}'),
+                        TO_CHAR(ffl.id_func_frequencia_licenca)
+                    ),
+                    ', '
+                    ON OVERFLOW TRUNCATE '...' WITH COUNT
+                ) WITHIN GROUP (ORDER BY ffl.id_func_frequencia_licenca) AS processos_sei
+            FROM (
+                SELECT DISTINCT cpf_chave, id_funcionario
+                FROM base_seduc
+            ) b
+            INNER JOIN SW_SEDUC.func_freq_licenca ffl
+                ON ffl.id_funcionario = b.id_funcionario
+            WHERE ffl.id_licenca = 14
+            GROUP BY b.cpf_chave
+        )
+        SELECT
+            l.ano,
+            l.mes,
+            l.cpf,
+            l.cpf_chave,
+            pp.qtd_id_pessoa,
+            pp.ids_pessoa_pag      AS id_pessoa,
+            l.ids_pessoa_lic,
+            mc.matriculas_func,
+            l.matriculas_lic,
+            TO_CHAR(lv.dt_cadastro_lic, 'DD/MM/YYYY HH24:MI:SS') AS dt_cadastro_lic,
+            TO_CHAR(lv.dt_inicio_lic, 'DD/MM/YYYY')   AS dt_inicio_lic,
+            TO_CHAR(lv.dt_fim_lic, 'DD/MM/YYYY')      AS dt_fim_lic,
+            TO_CHAR(lv.dt_prev_retorno, 'DD/MM/YYYY') AS dt_prev_retorno,
+            TO_CHAR(lv.dt_interrupcao, 'DD/MM/YYYY')  AS dt_interrupcao,
+            lv.dias_licenca,
+            lv.processos_sei,
+            l.folha_lic,
+            l.cod_lic,
+            l.desc_lic,
+            l.vl_lic,
+            pp.vl_pag_seduc,
+            CASE
+                WHEN ROW_NUMBER() OVER (PARTITION BY l.cpf_chave ORDER BY l.folha_lic, l.cod_lic) = 1
+                THEN pp.vl_pag_seduc
+                ELSE 0
+            END AS vl_pag_seduc_unico,
+            COUNT(*) OVER (PARTITION BY l.cpf_chave) AS qtd_linhas_pessoa,
+            pp.folhas_pag,
+            CASE
+                WHEN EXISTS (
+                    SELECT 1
+                    FROM base_seduc b_mesma
+                    WHERE b_mesma.cpf_chave = l.cpf_chave
+                      AND b_mesma.id_folha  = l.folha_lic
+                      AND b_mesma.tipo      = 'R'
+                      AND b_mesma.id_rubrica NOT IN (1553010, 1554787, 1555026, 2116209)
+                ) THEN 'MESMA_FOLHA_E_OUTRA'
+                ELSE 'OUTRA_FOLHA_SEDUC'
+            END AS tp_concom
+        FROM licencas l
+        INNER JOIN pagamentos_por_cpf pp
+            ON pp.cpf_chave = l.cpf_chave
+        LEFT JOIN matriculas_por_cpf mc
+            ON mc.cpf_chave = l.cpf_chave
+        LEFT JOIN licencas_vigencia lv
+            ON lv.cpf_chave = l.cpf_chave
+        ORDER BY tp_concom, l.cpf_chave, l.folha_lic
+    """
 
